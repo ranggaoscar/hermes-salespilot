@@ -576,6 +576,13 @@ def add_event(conn: sqlite3.Connection, kind: str, business_id: str = "", ref_id
     )
 
 
+def batch_confirmation_recorded(conn: sqlite3.Connection, business_id: str, digest: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM events WHERE business_id=? AND kind='batch_send_confirmed' AND ref_id=? LIMIT 1",
+        (business_id, digest),
+    ).fetchone() is not None
+
+
 def active_business_id(conn: sqlite3.Connection) -> str:
     """The active brand decides the active business; the meta row is only a fallback."""
     row = conn.execute("SELECT business_id FROM brands WHERE is_default=1 LIMIT 1").fetchone()
@@ -1331,7 +1338,7 @@ def recent_recipient(conn: sqlite3.Connection, business_id: str, email: str, day
     row = conn.execute(
         """
         SELECT 1 FROM deliveries
-        WHERE business_id=? AND lower(recipient)=? AND state='accepted' AND created_at>=?
+        WHERE business_id=? AND lower(recipient)=? AND state IN ('accepted', 'unknown', 'intent') AND created_at>=?
         """,
         (business_id, email.strip().lower(), cutoff),
     ).fetchone()

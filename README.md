@@ -68,11 +68,25 @@ bytes are copied into the local draft; the original is never reopened at send ti
 without SMTP. **Send with approval** inserts the reviewed command into Hermes chat; press Enter
 and then confirm the send in Hermes. If the message changes, reopen the preview and review again.
 
+### Send a batch from chat
+
+Ask the agent to prepare 2–5 email drafts for one brand. It shows two exact samples and lists
+every recipient, subject and attachment. Check the samples in chat; open any individual draft in
+Customers to inspect it in full. When ready, run the exact `/salespilot-send-batch ...` command
+returned by the agent and confirm **once** in the Hermes prompt. Nothing sends just because you
+asked to prepare a batch, and the agent cannot confirm for you.
+
+The command binds each message revision and the order of the batch. A change during review blocks
+the batch; once confirmed, eligibility and revision are checked again before each SMTP handoff.
+The run stops at the first blocked, failed, or uncertain item, reports what was accepted and what
+was not attempted, and never auto-retries. There's no background scheduler. The existing brand
+limit remains five attempts in a rolling 24-hour window (accepted, uncertain or in-flight).
+
 ## Safety by design
 
 | Rule | How it is enforced |
 | --- | --- |
-| A person reviews and approves every email | Email leaves only through `/salespilot-send <draft_id> <revision>` inside Hermes chat, after Hermes asks and you choose *send*. The revision binds the sender, recipient, subject, body, signature and attachment snapshots. The desktop API has no send route. |
+| A person approves every send | Only an attended `/salespilot-send <draft_id> <revision>` or `/salespilot-send-batch ...` can send, after Hermes asks and you choose *send*. Revisions bind the sender, recipient, subject, body, signature and attachment snapshots. The desktop API has no send route. |
 | Brands never mix | Each brand has its own customers, profile and ideal customer. Actions from the page are checked against the active brand. |
 | "Stop" means stop | A reply asking to stop puts the address on the brand's do-not-contact list; drafts and sends to it are refused. |
 | No bulk blasts | At most 5 emails a day per brand, and the same address is not emailed twice within 7 days. |
@@ -162,13 +176,14 @@ build step.
 | `salespilot_request_approval` | Records an approval decision. Does not transmit |
 | `salespilot_configure_mail` | Status, check the operator-configured connection, or suppress an address; cannot change transport or sender |
 | `salespilot_mission`, `salespilot_pipeline` | Discovery missions and pipeline actions |
+| `salespilot_prepare_batch` | Read-only preview of an explicit batch, with two complete samples and a command for the operator |
 
 Bundled skill: `hermes-salespilot:salespilot`.
 
 ### Disclosure
 
 - **Network:** SMTP connection checks authenticate only to the operator-configured server without sending.
-  Sending happens only inside `/salespilot-send` after you approve. IMAP to your
+  Sending happens only inside the attended single or batch slash command after you approve. IMAP to your
   mail server, read-only, only when Reply tracking is configured and you check the inbox. Fetching an
   authorized public URL during onboarding/research (proxy variables abort the fetch; the validated IP
   is pinned). Web search goes through Hermes' own search tool.

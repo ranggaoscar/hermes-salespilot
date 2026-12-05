@@ -1,8 +1,10 @@
-"""Human mail commands. Sending exists only after ask_choice returns send."""
+"""Read-only batch preparation and attended mail commands."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from typing import Any
 
 try:
@@ -99,7 +101,7 @@ class _SendBlocked(Exception):
         self.code = code
 
 
-def _check_send(conn, draft: dict, recipient: str) -> None:
+def _check_send(conn, draft: dict, recipient: str, *, batch: bool = False) -> None:
     business_id = draft["business_id"]
     lead = storage.get_lead(conn, draft["lead_id"])
     if lead is None or lead["business_id"] != business_id:
@@ -109,6 +111,10 @@ def _check_send(conn, draft: dict, recipient: str) -> None:
     block = pipeline.send_block_reason(lead)
     if block:
         raise _SendBlocked(block, "This prospect must not receive email now. Nothing was sent.")
+    if batch and lead.get("decision") != "qualified":
+        raise _SendBlocked("lead_not_qualified", "Only qualified prospects can be included in a batch.")
+    if batch:
+        _check_batch_brand(conn, business_id)
     if storage.is_suppressed(conn, business_id, recipient):
         raise _SendBlocked("suppressed", "That address is on the suppression list.")
     if storage.bounced_recipient(conn, business_id, recipient):
@@ -122,6 +128,123 @@ def _check_send(conn, draft: dict, recipient: str) -> None:
 def _reused(existing: dict) -> str:
     return _dump({"ok": True, "reused": True, "delivery": {**existing, "retried": False, "sent": False,
                                                              "inbox_delivery_proven": False}})
+
+
+def _validate_batch(business_id, draft_ids) -> None:
+    if (not isinstance(business_id, str) or not re.fullmatch(r"biz_[0-9a-f]{12}", business_id)
+            or not isinstance(draft_ids, list) or not 2 <= len(draft_ids) <= mail.DAILY_CAP
+            or any(not isinstance(d, str) or not re.fullmatch(r"dft_[0-9a-f]{12}", d) for d in draft_ids)
+            or len(set(draft_ids)) != len(draft_ids)):
+        raise _SendBlocked("bad_batch", f"Specify one business ID and 2–{mail.DAILY_CAP} distinct draft IDs.")
+
+
+def _check_batch_brand(conn, business_id: str) -> dict:
+    if not storage.schema_ready(conn):
+        raise _SendBlocked("schema_pending", "Set up or migrate SalesPilot before preparing a batch.")
+    business = storage.get_business(conn, business_id)
+    if business is None:
+        raise _SendBlocked("missing_business", "That SalesPilot brand was not found.")
+    profile = business.get("profile") or {}
+    if profile.get("research_only") or (profile.get("mail") or {}).get("research_only"):
+        raise _SendBlocked("research_only", "This brand is configured for research only.")
+    return business
+
+
+def _batch_snapshot(conn, business_id: str, draft_ids: list[str], nonce: str) -> tuple[str, list[dict], str]:
+    business = _check_batch_brand(conn, business_id)
+    account = draft_review.effective_account(conn, business_id)
+    if account is None:
+        raise _SendBlocked("not_ready", "The batch needs operator-configured mail settings.")
+    if storage.recent_delivery_count(conn, business_id) + len(draft_ids) > mail.DAILY_CAP:
+        raise _SendBlocked("rate_limited", "The full batch exceeds the remaining rolling 24-hour send cap.")
+    previews = []
+    recipients = set()
+    for draft_id in draft_ids:
+        draft = storage.get_draft(conn, draft_id)
+        if not draft or draft["business_id"] != business_id or draft["channel"] != "email":
+            raise _SendBlocked("draft_not_found", "Each draft must be an email in this brand.")
+        if storage.prior_draft_delivery(conn, business_id, draft_id):
+            raise _SendBlocked("already_attempted", "A draft has an existing delivery or uncertain attempt. Prepare a new batch without it.")
+        recipient = str(draft.get("recipient") or "")
+        _check_send(conn, draft, recipient, batch=True)
+        if recipient.lower() in recipients:
+            raise _SendBlocked("duplicate_recipient", "A batch can contain only one email per address.")
+        recipients.add(recipient.lower())
+        _, preview = draft_review.prepare_message(conn, draft, account)
+        previews.append(preview)
+    name = str(business["name"])
+    data = [business_id, name, nonce, [p["revision"] for p in previews]]
+    return name, previews, hashlib.sha256(_dump(data).encode("utf-8")).hexdigest()
+
+
+def prepare_batch(args: dict, **kwargs) -> str:
+    """Expose exact draft samples and a command, not a capability to send."""
+    if not isinstance(args, dict) or set(args) != {"business_id", "draft_ids"}:
+        return _fail("bad_batch", "Specify only business_id and draft_ids. A tool cannot approve or send email.")
+    business_id, draft_ids = args["business_id"], args["draft_ids"]
+    nonce = domain.new_id("batch")
+    try:
+        _validate_batch(business_id, draft_ids)
+        with storage.read_only() as conn:
+            name, previews, digest = _batch_snapshot(conn, business_id, draft_ids, nonce)
+    except _SendBlocked as exc:
+        return _fail(exc.code, str(exc))
+    except ValueError as exc:
+        return _fail("bad_message", str(exc))
+    return _dump({"ok": True, "brand": name, "business_id": business_id, "count": len(previews),
+                  "samples": previews[:2], "items": [{k: p[k] for k in ("draft_id", "lead_id", "to", "subject", "attachments")} for p in previews],
+                  "command": f"/salespilot-send-batch {business_id} {nonce} {digest} {','.join(draft_ids)}",
+                  "requires_host_approval": True, "sent": False})
+
+
+def slash_send_batch(raw_args: str) -> str:
+    args = str(raw_args or "").strip().split()
+    if len(args) != 4:
+        return _fail("bad_batch", "Use the exact command from salespilot_prepare_batch.")
+    business_id, nonce, digest, joined_ids = args
+    if not re.fullmatch(r"batch_[0-9a-f]{12}", nonce) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return _fail("bad_batch", "Use the exact command from salespilot_prepare_batch.")
+    draft_ids = joined_ids.split(",")
+    ask = getattr(_CTX, "ask_choice", None)
+    if ask is None:
+        return _fail("host_approval_unavailable", "Batch sending needs an attended Hermes choice prompt.")
+    try:
+        _validate_batch(business_id, draft_ids)
+        with storage.read_only() as conn:
+            if storage.batch_confirmation_recorded(conn, business_id, digest):
+                return _fail("batch_already_used", "This batch was already confirmed. Check the delivery records.")
+            name, previews, actual = _batch_snapshot(conn, business_id, draft_ids, nonce)
+            if digest != actual:
+                return _fail("stale_batch", "The batch changed. Prepare and review it again.")
+        question = f"Send {len(previews)} emails for {name} from {previews[0]['from']}?\n" + "\n".join(
+            f"{p['to']} — {p['subject']} ({len(p['attachments'])} attachment(s))" for p in previews
+        )
+        choice = ask(question, ["send", "cancel"])
+        if choice != "send":
+            return _fail("host_declined" if choice else "host_approval_unavailable", "Hermes did not confirm the batch. Nothing was sent.")
+        with storage.unit_of_work() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if storage.batch_confirmation_recorded(conn, business_id, digest):
+                return _fail("batch_already_used", "This batch was already confirmed. Check the delivery records.")
+            _, previews, current = _batch_snapshot(conn, business_id, draft_ids, nonce)
+            if digest != current:
+                return _fail("stale_batch", "The batch changed during confirmation. Nothing was sent.")
+            storage.add_event(conn, "batch_send_confirmed", business_id, digest, {"draft_ids": draft_ids})
+    except _SendBlocked as exc:
+        return _fail(exc.code, str(exc))
+    except ValueError as exc:
+        return _fail("bad_message", str(exc))
+
+    accepted = []
+    for index, preview in enumerate(previews):
+        result = json.loads(_send_confirmed(preview, business_id, batch=True))
+        if not result.get("smtp_accepted"):
+            return _dump({"ok": False, "smtp_accepted_count": len(accepted), "accepted": accepted,
+                          "stopped": {"draft_id": preview["draft_id"], **result},
+                          "not_attempted": draft_ids[index + 1:], "inbox_delivery_proven": False})
+        accepted.append({"draft_id": preview["draft_id"], **result["delivery"]})
+    return _dump({"ok": True, "smtp_accepted_count": len(accepted), "accepted": accepted,
+                  "not_attempted": [], "inbox_delivery_proven": False})
 
 
 def slash_send(raw_args: str) -> str:
@@ -168,12 +291,17 @@ def slash_send(raw_args: str) -> str:
         with storage.unit_of_work() as conn:
             storage.add_event(conn, "send_denied", draft["business_id"], draft_id, {"choice": choice or ""})
         return _fail("host_declined" if choice else "host_approval_unavailable", "Host did not choose send. Nothing was sent.")
+    return _send_confirmed(preview, draft["business_id"])
+
+
+def _send_confirmed(preview: dict, business_id: str, *, batch: bool = False) -> str:
+    draft_id, revision = preview["draft_id"], preview["revision"]
     with storage.unit_of_work() as conn:
         # Freeze the reviewed snapshot and reserve delivery in one transaction. The UI may have
         # changed the draft, or a reply may have stopped outreach, while the prompt was open.
         conn.execute("BEGIN IMMEDIATE")
         current = storage.get_draft(conn, draft_id)
-        if not current or current["channel"] != "email" or current["business_id"] != draft["business_id"]:
+        if not current or current["channel"] != "email" or current["business_id"] != business_id:
             return _fail("stale_preview", "The draft changed. Nothing was sent.")
         existing = storage.prior_draft_delivery(conn, current["business_id"], draft_id)
         if existing:
@@ -182,7 +310,8 @@ def slash_send(raw_args: str) -> str:
         if account is None:
             return _fail("stale_preview", "Sender settings changed. Nothing was sent.")
         try:
-            _check_send(conn, current, str(current.get("recipient") or ""))
+            recipient = str(current.get("recipient") or "")
+            _check_send(conn, current, recipient, batch=batch)
             message, checked = draft_review.prepare_message(conn, current, account)
         except _SendBlocked as exc:
             return _fail(exc.code, str(exc))

@@ -304,4 +304,21 @@ for _tool in TOOLS:
     if "business_id" in _properties:
         _properties.setdefault("brand", _BRAND_PROPERTY)
 
+PREPARE_BATCH = {
+    "name": "salespilot_prepare_batch",
+    "description": (
+        "Prepare one explicit same-brand batch of existing email drafts. Returns two exact email "
+        "samples, the full recipient/subject list, and a chat command the user can run. Never sends, "
+        "schedules, approves, or grants the agent SMTP authority. Do not run the command on the user's behalf."
+    ),
+    "parameters": {
+        **_obj({"business_id": _str("Exact business ID. No active-brand fallback."),
+                "draft_ids": {"type": "array", "minItems": 2, "maxItems": 5, "uniqueItems": True,
+                              "items": _str("Existing email draft ID, in intended send order.")}},
+               ["business_id", "draft_ids"]),
+        "additionalProperties": False,
+    },
+}
+TOOLS += (PREPARE_BATCH,)
+
 TOOL_NAMES = tuple(item["name"] for item in TOOLS)

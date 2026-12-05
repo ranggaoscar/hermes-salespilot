@@ -2,7 +2,7 @@ import { host, ROUTES_AREA, SIDEBAR_NAV_AREA, useValue } from '@hermes/plugin-sd
 import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
-const VERSION = '1.2.0'
+const VERSION = '1.3.0'
 const GITHUB = 'https://github.com/ranggaoscar'
 
 // ---------------------------------------------------------------------------------------------
@@ -1703,7 +1703,7 @@ function Setup({ data, setSection, brands, switchBrand, notify, refresh, anchor 
           children: h('div', { className: 'sp-row' },
             h('a', { href: GITHUB, target: '_blank', rel: 'noreferrer', className: 'sp-small' }, 'github.com/ranggaoscar'),
             h('span', { className: 'sp-faint sp-small' }, '·'),
-            h('span', { className: 'sp-small sp-muted' }, 'Email only leaves through ', h('span', { className: 'sp-kbd' }, '/salespilot-send'), ' after you confirm in Hermes.')) }))))
+            h('span', { className: 'sp-small sp-muted' }, 'Confirm a single email or a prepared batch in Hermes chat before sending.')) }))))
 }
 
 // The host disposes and re-runs register() when it rescans desktop-plugins, so the guard is per

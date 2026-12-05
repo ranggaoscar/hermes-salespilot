@@ -18,6 +18,7 @@ _HANDLERS = {
     "salespilot_configure_mail": commands.configure_mail,
     "salespilot_mission": mission.mission,
     "salespilot_pipeline": tools.pipeline_action,
+    "salespilot_prepare_batch": commands.prepare_batch,
 }
 
 
@@ -37,6 +38,12 @@ def register(ctx) -> None:
         commands.slash_send,
         description="Send one reviewed email draft. Open Preview email in SalesPilot first; Hermes asks before SMTP.",
         args_hint="<draft_id> <revision>",
+    )
+    ctx.register_command(
+        "salespilot-send-batch",
+        commands.slash_send_batch,
+        description="Send one prepared batch after a single attended Hermes confirmation.",
+        args_hint="<business_id> <batch_nonce> <revision> <draft_ids_csv>",
     )
     skill = Path(__file__).resolve().parent / "skills" / "salespilot" / "SKILL.md"
     ctx.register_skill("salespilot", skill)

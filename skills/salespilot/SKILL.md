@@ -1,7 +1,7 @@
 ---
 name: salespilot
-description: Use when operating SalesPilot sales workflows. Email requires host approval for every send.
-version: 1.1.1
+description: Use when operating SalesPilot. Send a draft or batch with host approval.
+version: 1.3.0
 author: Hermes SalesPilot contributors
 license: MIT
 metadata:
@@ -15,8 +15,9 @@ metadata:
 ## Overview
 
 SalesPilot is a native Hermes plugin. It stores business profiles, customers, research, drafts,
-approvals and follow-ups. Email sends only through `/salespilot-send <draft_id>` on an attended
-Hermes surface after the host's `ctx.ask_choice` explicitly returns `send`. Requires Hermes >=0.23.0.
+approvals and follow-ups. Email sends only through `/salespilot-send <draft_id> <revision>` or
+`/salespilot-send-batch` on an attended Hermes surface after `ctx.ask_choice` explicitly returns
+`send`. Requires Hermes >=0.23.0.
 WhatsApp sending and Gmail OAuth are unavailable.
 
 Load this skill before the first sales tool call in a session.
@@ -55,11 +56,23 @@ A lead is qualified only when the tool says so. Required: company, evidence, htt
 - One CTA. No second ask, no fake urgency, no claim that is not in `evidence`.
 - Reuse the returned draft when `reused` is true. Do not create a near-duplicate by changing whitespace.
 - Approval decisions require the host approval prompt. A model-supplied `human_confirmed=true` is ignored.
-- Review sender, recipient, subject, content and signature, then use `/salespilot-send <draft_id>`.
-  Each email needs its own host choice. Cancel, missing choice binding, unattended tool/cron turns fail closed.
+- For one email, review sender, recipient, subject, content and signature, then use the preview's
+  `/salespilot-send <draft_id> <revision>`. Cancel, missing choice binding, unattended tool/cron turns fail closed.
 - Never bypass a blocked send using SMTP, Evolution, n8n, a shell or another adapter.
 - SMTP `accepted` is a handoff, not inbox delivery. An accepted or unknown delivery is not retried;
   reuse its delivery ledger and Message-ID rather than making another draft to bypass idempotency.
+
+## Batch sending from chat
+
+1. When the operator asks to send or review a batch, resolve one exact `business_id` and the draft
+   IDs they mean. If the brand or selection is ambiguous, ask rather than using an active-brand default.
+2. Call `salespilot_prepare_batch` with that exact 2–5 draft selection in intended send order.
+   Show the two returned samples verbatim and list every recipient, subject and attachment.
+3. Give the operator the exact returned `command` without editing it. They submit it in Hermes chat
+   and confirm once in the host prompt. A conversational “send” is not the host confirmation. The
+   model does not execute the command, confirm it, or use SMTP/HTTP/cron to bypass the host.
+4. A stale batch needs fresh review. If a send run stops early, report SMTP-accepted, failed/unknown,
+   and not-attempted separately. Never automatically retry, refill, or split a batch to bypass limits.
 
 ## Mailbox configuration
 

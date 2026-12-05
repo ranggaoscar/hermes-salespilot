@@ -1,5 +1,5 @@
 name: hermes-salespilot
-version: 1.2.0
+version: 1.3.0
 description: The AI sales desk for Hermes. Collect leads, draft outreach, send only after your approval, track replies and hot prospects.
 author:
   name: ROCK
@@ -27,6 +27,7 @@ provides_tools:
   - salespilot_configure_mail
   - salespilot_mission
   - salespilot_pipeline
+  - salespilot_prepare_batch
 config_schema:
   followup_days:
     type: int
