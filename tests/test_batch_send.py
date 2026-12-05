@@ -11,6 +11,7 @@ import domain
 import draft_review
 import mail
 import plugin_settings
+import setup
 import storage
 import tools
 
@@ -71,6 +72,16 @@ class BatchSendTests(unittest.TestCase):
 
     def send_batch(self, batch):
         return json.loads(commands.slash_send_batch(batch["command"].split(" ", 1)[1]))
+
+    def single_args(self):
+        with storage.read_only() as conn:
+            account = draft_review.effective_account(conn, self.business)
+            _, preview = draft_review.prepare_message(conn, self.first, account)
+        return f"{self.first['id']} {preview['revision']}"
+
+    def choose_research_only(self):
+        result = setup.save({"action": "skip_mail", "business_id": self.business})
+        self.assertTrue(result["mail"]["research_only"], result)
 
     def delivery_count(self):
         with storage.read_only() as conn:
@@ -197,6 +208,31 @@ class BatchSendTests(unittest.TestCase):
             conn.execute("UPDATE businesses SET profile_json=? WHERE id=?", (json.dumps(profile), self.business))
         self.assertEqual(self.prepare()["code"], "research_only")
         self.assertEqual(self.messages, [])
+
+    def test_single_send_research_only_blocks_before_prompt(self):
+        args = self.single_args()
+        self.choose_research_only()
+        result = json.loads(commands.slash_send(args))
+        self.assertEqual(result.get("code"), "research_only", result)
+        self.assertEqual(self.questions, [])
+        self.assertEqual(self.messages, [])
+        self.assertEqual(self.delivery_count(), 0)
+
+    def test_single_send_rechecks_research_only_after_confirmation(self):
+        args = self.single_args()
+        self.after_prompt = self.choose_research_only
+        result = json.loads(commands.slash_send(args))
+        self.assertEqual(result.get("code"), "research_only", result)
+        self.assertEqual(len(self.questions), 1)
+        self.assertEqual(self.messages, [])
+        self.assertEqual(self.delivery_count(), 0)
+
+    def test_batch_rechecks_research_only_after_confirmation(self):
+        batch = self.prepare()
+        self.after_prompt = self.choose_research_only
+        self.assertEqual(self.send_batch(batch)["code"], "research_only")
+        self.assertEqual(self.messages, [])
+        self.assertEqual(self.delivery_count(), 0)
 
     def test_duplicate_recipient_cross_brand_and_cap_are_refused(self):
         duplicate = self.draft("duplicate", recipient=self.first["recipient"])

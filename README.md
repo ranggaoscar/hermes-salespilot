@@ -68,6 +68,8 @@ bytes are copied into the local draft; the original is never reopened at send ti
 without SMTP. **Send with approval** inserts the reviewed command into Hermes chat; press Enter
 and then confirm the send in Hermes. If the message changes, reopen the preview and review again.
 
+[Draft preview and attachments (v1.3.1, synthetic data)](docs/screenshots/v1.3.1/01-email-preview.png)
+
 ### Send a batch from chat
 
 Ask the agent to prepare 2–5 email drafts for one brand. It shows two exact samples and lists
@@ -88,7 +90,7 @@ limit remains five attempts in a rolling 24-hour window (accepted, uncertain or 
 | --- | --- |
 | A person approves every send | Only an attended `/salespilot-send <draft_id> <revision>` or `/salespilot-send-batch ...` can send, after Hermes asks and you choose *send*. Revisions bind the sender, recipient, subject, body, signature and attachment snapshots. The desktop API has no send route. |
 | Brands never mix | Each brand has its own customers, profile and ideal customer. Actions from the page are checked against the active brand. |
-| "Stop" means stop | A reply asking to stop puts the address on the brand's do-not-contact list; drafts and sends to it are refused. |
+| "Stop" means stop | Research-only blocks single and batch sends even with a mailbox saved. A reply asking to stop puts the address on the brand's do-not-contact list; drafts and sends to it are refused. |
 | No bulk blasts | At most 5 emails a day per brand, and the same address is not emailed twice within 7 days. |
 | Credentials stay in Hermes | SMTP login is read through Hermes' secret store. It is never written to SQLite, config files, logs or the page. |
 | Honest about delivery | "Sent" means your mail server accepted it, not that it reached an inbox. Replies count only when they answer an email SalesPilot sent. |
@@ -102,6 +104,7 @@ limit remains five attempts in a rolling 24-hour window (accepted, uncertain or 
 | Find leads with Hermes (web search, quoted evidence only) | ✅ Works in Hermes chat. |
 | Qualify against your ideal customer, draft first emails | ✅ Works. |
 | Send one email after approval, from your SMTP mailbox | ✅ Works once your mailbox is connected. |
+| Send 2–5 same-brand drafts after a single batch confirmation | ✅ Works in attended Hermes chat; no background sending. |
 | Match replies from your inbox (IMAP, read-only) | ✅ Works once Reply tracking is set up. |
 | Follow-up reminders on your rhythm | ✅ Works. Reminders only — follow-ups are written with Hermes and approved like any email. |
 | Several brands in one workspace | ✅ Works. Switch from the header. |

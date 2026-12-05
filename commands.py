@@ -113,8 +113,7 @@ def _check_send(conn, draft: dict, recipient: str, *, batch: bool = False) -> No
         raise _SendBlocked(block, "This prospect must not receive email now. Nothing was sent.")
     if batch and lead.get("decision") != "qualified":
         raise _SendBlocked("lead_not_qualified", "Only qualified prospects can be included in a batch.")
-    if batch:
-        _check_batch_brand(conn, business_id)
+    _check_send_brand(conn, business_id)
     if storage.is_suppressed(conn, business_id, recipient):
         raise _SendBlocked("suppressed", "That address is on the suppression list.")
     if storage.bounced_recipient(conn, business_id, recipient):
@@ -138,9 +137,9 @@ def _validate_batch(business_id, draft_ids) -> None:
         raise _SendBlocked("bad_batch", f"Specify one business ID and 2–{mail.DAILY_CAP} distinct draft IDs.")
 
 
-def _check_batch_brand(conn, business_id: str) -> dict:
+def _check_send_brand(conn, business_id: str) -> dict:
     if not storage.schema_ready(conn):
-        raise _SendBlocked("schema_pending", "Set up or migrate SalesPilot before preparing a batch.")
+        raise _SendBlocked("schema_pending", "Set up or migrate SalesPilot before sending email.")
     business = storage.get_business(conn, business_id)
     if business is None:
         raise _SendBlocked("missing_business", "That SalesPilot brand was not found.")
@@ -151,7 +150,7 @@ def _check_batch_brand(conn, business_id: str) -> dict:
 
 
 def _batch_snapshot(conn, business_id: str, draft_ids: list[str], nonce: str) -> tuple[str, list[dict], str]:
-    business = _check_batch_brand(conn, business_id)
+    business = _check_send_brand(conn, business_id)
     account = draft_review.effective_account(conn, business_id)
     if account is None:
         raise _SendBlocked("not_ready", "The batch needs operator-configured mail settings.")

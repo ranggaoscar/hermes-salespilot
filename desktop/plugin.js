@@ -2,7 +2,7 @@ import { host, ROUTES_AREA, SIDEBAR_NAV_AREA, useValue } from '@hermes/plugin-sd
 import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
-const VERSION = '1.3.0'
+const VERSION = '1.3.1'
 const GITHUB = 'https://github.com/ranggaoscar'
 
 // ---------------------------------------------------------------------------------------------

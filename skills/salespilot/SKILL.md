@@ -1,7 +1,7 @@
 ---
 name: salespilot
 description: Use when operating SalesPilot. Send a draft or batch with host approval.
-version: 1.3.0
+version: 1.3.1
 author: Hermes SalesPilot contributors
 license: MIT
 metadata:
