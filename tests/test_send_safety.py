@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 import commands
+import desk_actions
 import inbox
 import mail
 import plugin_settings
@@ -76,7 +77,8 @@ class SendSafetyTests(unittest.TestCase):
         return result
 
     def _send(self):
-        return json.loads(commands.slash_send(self.draft_id))
+        preview = desk_actions.preview_draft({"business_id": self.business_id, "lead_id": self.lead_id, "draft_id": self.draft_id})
+        return json.loads(commands.slash_send(f"{self.draft_id} {preview.get('revision', '')}"))
 
     def _reply(self, body, subject="Re: your enquiry"):
         parsed = {

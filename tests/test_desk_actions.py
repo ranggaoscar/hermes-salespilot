@@ -88,12 +88,13 @@ class DeskActionTests(unittest.TestCase):
         draft = domain.render_draft(profile, lead, "email")
         self.assertEqual(draft["subject"], "Kinetra Mobility: EV fleet supply for PT Armada Hijau")
 
-    def test_draft_never_sends_and_names_the_slash_command(self):
+    def test_draft_never_sends_and_points_to_review(self):
         lead = self._lead(self.biz)
         result = desk_actions.draft({"lead_id": lead, "business_id": self.biz})
         self.assertIs(result["sent"], False)
         if result.get("ok"):
-            self.assertEqual(result["send_command"], f"/salespilot-send {result['draft']['id']}")
+            self.assertIn("Preview email", result["next_action"])
+            self.assertNotIn("send_command", result)
             drafts = views.outreach(self.biz)["drafts"]
             self.assertEqual(drafts[0]["lead_id"], lead)
         else:

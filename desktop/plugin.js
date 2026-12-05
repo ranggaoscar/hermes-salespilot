@@ -2,7 +2,7 @@ import { host, ROUTES_AREA, SIDEBAR_NAV_AREA, useValue } from '@hermes/plugin-sd
 import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
-const VERSION = '1.1.0'
+const VERSION = '1.2.0'
 const GITHUB = 'https://github.com/ranggaoscar'
 
 // ---------------------------------------------------------------------------------------------
@@ -145,6 +145,19 @@ const CSS = `
 .sp-draft{border:1px solid var(--sp-line);border-radius:9px;overflow:hidden}
 .sp-draft-h{padding:9px 12px;border-bottom:1px solid var(--sp-line-soft);background:var(--sp-raised);font-size:12px;display:flex;flex-direction:column;gap:2px}
 .sp-draft-b{padding:10px 12px;white-space:pre-wrap;max-height:200px;overflow:auto;font-size:12.5px;color:var(--sp-text-2)}
+.sp-review{display:grid;gap:8px;min-width:0}
+.sp-review .sp-draft-h,.sp-review .sp-draft-b{overflow-wrap:anywhere}
+.sp-review .sp-draft-b{max-height:245px}
+.sp-review-details{margin:0;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 10px}
+.sp-review-details dt{color:var(--sp-text-3)}
+.sp-review-details dd{margin:0;min-width:0}
+.sp-review-files{margin:0;padding:0;list-style:none;border-top:1px solid var(--sp-line-soft)}
+.sp-review-files li{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:6px 12px;border-bottom:1px solid var(--sp-line-soft);font-size:12px}
+.sp-review-file{min-width:0;overflow-wrap:anywhere}
+.sp-file-picker{position:relative;max-width:100%}
+.sp-file-picker input{position:absolute;width:1px;height:1px;opacity:0}
+.sp-file-picker:focus-within{outline:2px solid var(--sp-accent);outline-offset:2px}
+.sp-review-foot{display:grid;gap:8px;padding:10px 12px}
 .sp-tl{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
 .sp-tl li{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;position:relative;padding-bottom:14px}
 .sp-tl li:not(:last-child)::before{content:"";position:absolute;left:8.5px;top:18px;bottom:0;width:1px;background:var(--sp-line-soft)}
@@ -492,7 +505,7 @@ const PROMPTS = {
   researchImported: (c, brand) => `Use SalesPilot to research the imported customer ${c.company}${c.email ? ` (${c.email})` : ''} for ${brand}. Find quoted public evidence, add it to the pipeline and qualify it. Do not send anything.`,
   followup: p => `Use SalesPilot to write a short follow-up email draft for ${p.company} (lead ${p.id}) based on our last message. Show me the draft first and do not send it.`,
   reply: p => `Read the latest reply from ${p.company} (lead ${p.id}) in SalesPilot and draft a response for my review. Do not send it.`,
-  send: draftId => `/salespilot-send ${draftId}`
+  send: (draftId, revision) => `/salespilot-send ${draftId} ${revision}`
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -892,7 +905,7 @@ function CustomersView({ data, notify, refresh, brandName, setSection, focusLead
     journey, toolbar,
     h('div', { key: 'split', className: `sp-split ${selected && view === 'pipeline' ? 'sp-open' : ''}` },
       list,
-      selected && view === 'pipeline' ? h(CustomerPanel, { key: selected.id, p: selected, drafts, businessId: pipe.business_id, mail: pipe.mail || {}, notify, refresh, brandName, version, setSection, onClose: () => setFocusLead('') }) : null),
+      selected && view === 'pipeline' ? h(CustomerPanel, { key: selected.id, p: selected, drafts, businessId: pipe.business_id, mail: { ...(pipe.mail || {}), research_only: pipe.research_only }, notify, refresh, brandName, version, setSection, onClose: () => setFocusLead('') }) : null),
     importing ? h(ImportDialog, { businessId: pipe.business_id, brandName, notify, onClose: () => setImporting(false), onDone: () => { setImporting(false); setView('imported'); refresh() } }) : null)
 }
 
@@ -974,6 +987,91 @@ function ImportedTable({ rows, brandName, notify, onImport }) {
         h('button', { type: 'button', className: 'sp-btn sp-btn-sm', onClick: () => askHermes(PROMPTS.researchImported(c, brandName), notify) }, icon('chat'), 'Research')))))
 }
 
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+const attachmentSize = bytes => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+
+function fileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = reader.onabort = () => reject(new Error('The selected file could not be read.'))
+    reader.onload = () => resolve(String(reader.result).split(',', 2)[1])
+    reader.readAsDataURL(file)
+  })
+}
+
+function EmailReview({ businessId, leadId, draft, canUseMailbox, notify, connectEmail }) {
+  const [state, setState] = useState(null)
+  const scope = { business_id: businessId, lead_id: leadId, draft_id: draft.id }
+  const query = new URLSearchParams(scope).toString()
+  const active = state?.query === query ? state : null
+  const preview = active?.preview || null
+  const waiting = !!active?.waiting
+
+  const fetchPreview = async () => {
+    if (!rest) throw new Error('The SalesPilot backend is unavailable.')
+    const result = await rest(`/draft/preview?${query}`)
+    if (!result?.ok) throw new Error(errText(result, 'The preview could not be loaded.'))
+    if (Object.keys(scope).some(k => result[k] !== scope[k]) || !/^[a-f0-9]{64}$/.test(result.revision)) {
+      throw new Error('This preview does not match the open draft.')
+    }
+    return result
+  }
+  const open = async () => {
+    setState({ query, waiting: true })
+    try { setState({ query, preview: await fetchPreview() }) }
+    catch (error) { setState({ query, error: error.message }) }
+  }
+  const change = async (action, value) => {
+    if (!preview || waiting || preview.frozen) return
+    setState({ query, waiting: true })
+    let error = ''
+    try {
+      const data = action === 'add' ? { name: value.name, content_b64: await fileAsBase64(value) } : { attachment_id: value }
+      const result = await rest('/draft/attachments', { method: 'POST', body: { ...scope, action, attachment_version: preview.attachment_version, ...data } })
+      if (!result?.ok) throw new Error(errText(result, 'The attachment change did not save.'))
+    } catch (err) { error = err.message }
+    try { setState({ query, preview: await fetchPreview(), error }) }
+    catch (err) { setState({ query, error: error || err.message }) }
+  }
+  const chooseFile = event => {
+    const picker = event.currentTarget
+    const file = picker.files?.[0]
+    picker.value = ''
+    if (!file) return
+    if (!/\.(pdf|jpe?g|png)$/i.test(file.name) || !file.size || file.size > MAX_ATTACHMENT_BYTES) {
+      setState({ query, preview, error: 'Choose a non-empty PDF, JPG or PNG up to 8 MiB.' })
+      return
+    }
+    return change('add', file)
+  }
+  const files = preview?.attachments || []
+  return h('section', { className: 'sp-review', 'aria-label': 'Email draft review' },
+    h('div', { className: 'sp-row' }, h('span', { className: 'sp-label', style: { margin: 0, flex: 1 } }, 'Email draft'),
+      h('button', { type: 'button', className: 'sp-btn sp-btn-sm', disabled: waiting,
+        onClick: preview ? () => setState(null) : open }, waiting ? 'Loading…' : preview ? 'Close preview' : 'Preview email')),
+    active?.error ? h('div', { className: 'sp-small', role: 'alert' }, active.error) : null,
+    waiting ? h('div', { className: 'sp-small sp-muted', role: 'status' }, 'Loading the current draft…') : null,
+    preview ? h('div', { className: 'sp-draft' },
+      h('div', { className: 'sp-draft-h' }, h('dl', { className: 'sp-review-details' },
+        h('dt', null, 'From'), h('dd', null, preview.from || 'Sender not configured'),
+        h('dt', null, 'To'), h('dd', null, preview.to),
+        h('dt', null, 'Subject'), h('dd', null, h('strong', null, preview.subject)))),
+      h('div', { className: 'sp-draft-b', tabIndex: 0, 'aria-label': 'Email body and signature' }, preview.body),
+      files.length ? h('ul', { className: 'sp-review-files', 'aria-label': 'Attachments' }, files.map(file =>
+        h('li', { key: file.id }, h('div', { className: 'sp-review-file' }, h('strong', null, file.name),
+          h('div', { className: 'sp-muted' }, attachmentSize(file.size))),
+          !preview.frozen ? h('button', { type: 'button', className: 'sp-btn sp-btn-ghost sp-btn-sm',
+            'aria-label': `Remove ${file.name}`, onClick: () => change('remove', file.id) }, 'Remove') : null))) : null,
+      h('div', { className: 'sp-review-foot' }, preview.frozen ?
+        h('span', { className: 'sp-small sp-muted' }, 'This draft has a delivery record and is locked.') :
+        [h('div', { className: 'sp-row', key: 'actions' },
+          h('label', { className: 'sp-btn sp-btn-sm sp-file-picker' }, 'Attach file',
+            h('input', { type: 'file', 'aria-label': 'Attach file', accept: '.pdf,.jpg,.jpeg,.png', onChange: chooseFile })),
+          canUseMailbox && preview.mail_configured ? h('button', { type: 'button', className: 'sp-btn sp-btn-sm sp-btn-primary',
+            onClick: () => askHermes(PROMPTS.send(draft.id, preview.revision), notify) }, 'Send with approval') : connectEmail),
+        h('span', { className: 'sp-small sp-muted', key: 'limits' }, `${files.length ? `${files.length} attached. ` : 'No attachments. '}PDF, JPG or PNG · 8 MiB per file · 12 MiB / 5 files total.`)])) : null)
+}
+
 function CustomerPanel({ p, drafts, businessId, mail, notify, refresh, brandName, version, onClose, setSection }) {
   const [timeline, setTimeline] = useState(null)
   const [busy, setBusy] = useState('')
@@ -1015,17 +1113,15 @@ function CustomerPanel({ p, drafts, businessId, mail, notify, refresh, brandName
 
   const f = p.followup || {}
   const stage = stageOf(p)
-  // Ready means a send can actually succeed: settings saved, both credentials present, not research-only.
-  // A saved host alone is not enough; the button must not promise a send that will be refused.
-  const mailReady = !!(mail && mail.configured && mail.username_present && mail.password_present && !mail.research_only)
+  // The preview resolves the effective sender; local credential presence controls whether to offer handoff.
+  const canUseMailbox = !!(mail && mail.username_present && mail.password_present && !mail.research_only)
   const connectEmail = h('button', { key: 'ce', type: 'button', className: 'sp-btn', onClick: () => setSection && setSection('settings', 'sp-set-email') }, icon('mail'), 'Connect email')
   let next
   if (stage === 'closed') {
     next = { k: 'Closed', t: (STATUS[p.status] || [p.status])[0], body: p.next_action, actions: p.status === 'do_not_contact' ? [] : [
       h('button', { key: 'r', type: 'button', className: 'sp-btn', disabled: !!busy, onClick: () => setStatus('discovered', 'Moved back to New.') }, 'Reopen')] }
   } else if (draft && (p.status === 'draft_ready' || p.status === 'qualified' || stage === 'prepare')) {
-    next = { k: 'Step 3 · Approve', t: 'Your draft is waiting for approval', body: mailReady ? 'Send with approval opens Hermes chat. Hermes shows the email and asks you to confirm before exactly one message leaves.' : 'Connect your email first. The draft stays saved, and nothing is sent until you approve it.', actions: [
-      mailReady ? h('button', { key: 's', type: 'button', className: 'sp-btn sp-btn-primary', onClick: () => askHermes(PROMPTS.send(draft.id), notify) }, icon('send'), 'Send with approval') : connectEmail,
+    next = { k: 'Step 3 · Review', t: 'Review your email draft', body: 'Open the preview to check the email and attach any files. Sending still requires your confirmation in Hermes.', actions: [
       h('button', { key: 'c', type: 'button', className: 'sp-btn sp-btn-ghost', onClick: () => askHermes(`Improve the SalesPilot email draft ${draft.id} for ${p.company}. Keep it short and specific. Do not send it.`, notify) }, icon('chat'), 'Refine in chat')] }
   } else if (stage === 'replied') {
     next = { k: 'Step 5 · Respond', t: 'They replied — answer personally', body: p.last_reply_excerpt || 'Read the reply in the timeline below.', quote: !!p.last_reply_excerpt, actions: [
@@ -1073,13 +1169,9 @@ function CustomerPanel({ p, drafts, businessId, mail, notify, refresh, brandName
         h('span', { className: 'sp-next-t' }, next.t),
         next.body ? (next.quote ? h('p', { className: 'sp-quote sp-quote-hot' }, next.body) : h('p', null, next.body)) : null,
         next.actions.length ? h('div', { className: 'sp-row' }, next.actions) : null),
-      draft ? h('section', { key: 'draft' },
-        h('p', { className: 'sp-label' }, 'Email draft'),
-        h('div', { className: 'sp-draft' },
-          h('div', { className: 'sp-draft-h' },
-            h('span', null, h('span', { className: 'sp-muted' }, 'To '), draft.recipient || '—'),
-            h('strong', null, draft.subject || 'No subject')),
-          h('div', { className: 'sp-draft-b' }, draft.body, draft.signature ? `\n\n${draft.signature}` : ''))) : null,
+      draft && stage !== 'closed' ? h(EmailReview, { key: `${businessId}:${p.id}:${draft.id}`, businessId, leadId: p.id, draft,
+        canUseMailbox: canUseMailbox && !p.outreach_blocked && (stage === 'prepare' || stage === 'approve'), notify,
+        connectEmail: (stage === 'prepare' || stage === 'approve') ? connectEmail : null }) : null,
       h('section', { key: 'facts' },
         h('p', { className: 'sp-label' }, 'Details'),
         h('dl', { className: 'sp-facts' },
@@ -1676,5 +1768,5 @@ export default {
 
 // Test seam: the desktop bundle exports one default object to the host; these named exports are
 // inert for the host and let the lifecycle tests render the real components.
-export const __components = { Page, Setup, Select, BrandSwitch, safeIcp, EMPTY_ICP, stageOf, csvHeader, guessMapping, CustomersView, HotView, Today, Checklist, errText, capabilities, Mark }
+export const __components = { Page, Setup, Select, BrandSwitch, safeIcp, EMPTY_ICP, stageOf, csvHeader, guessMapping, CustomersView, HotView, Today, Checklist, errText, capabilities, Mark, EmailReview }
 export const __state = () => ({ cycleActive: activeCycle !== null, disposers: cycleDisposers.length })

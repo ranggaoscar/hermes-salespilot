@@ -51,6 +51,21 @@ _FIELD_MAP = {
 }
 
 
+def _native_settings_entry() -> dict[str, Any]:
+    # Dashboard routers may load in a separate module/process without a registered context.
+    from hermes_cli.config import load_config_readonly
+    config = load_config_readonly()
+    entry = (config.get("plugins") or {}).get("entries", {}).get(PLUGIN_ID, {})
+    return entry if isinstance(entry, dict) else {}
+
+
+def _dashboard_settings() -> dict[str, Any]:
+    entry = _native_settings_entry()
+    legacy, current = entry.get("config"), entry.get("settings")
+    native = {**(legacy if isinstance(legacy, dict) else {}), **(current if isinstance(current, dict) else {})}
+    return {key: native[key] if native.get(key) is not None else default for key, default in DEFAULTS.items()}
+
+
 def settings() -> dict[str, Any]:
     """Non-secret settings with defaults applied, read through the public ``ctx.get_config``."""
     values = dict(DEFAULTS)
@@ -68,9 +83,9 @@ def settings() -> dict[str, Any]:
     return values
 
 
-def mail_defaults() -> dict[str, Any]:
+def mail_defaults(*, dashboard: bool = False) -> dict[str, Any]:
     """Account-shaped defaults for fields the wizard has not saved yet."""
-    values = settings()
+    values = _dashboard_settings() if dashboard and getattr(_CTX, "get_config", None) is None else settings()
     if values.get("_read_error"):
         return {"_read_error": True}
     return {field: values[key] for key, field in _FIELD_MAP.items()}
@@ -105,14 +120,14 @@ def credentials() -> tuple[str, str, str]:
     return username, password, ""
 
 
-def effective_account(saved: dict[str, Any] | None) -> tuple[dict[str, Any] | None, str]:
+def effective_account(saved: dict[str, Any] | None, *, dashboard: bool = False) -> tuple[dict[str, Any] | None, str]:
     """Resolve operator-approved authority, never fall back from partial/invalid native settings."""
     try:
         from . import mail, storage
     except ImportError:
         import mail
         import storage
-    defaults = mail_defaults()
+    defaults = mail_defaults(dashboard=dashboard)
     if defaults.get("_read_error"):
         return None, "settings_unavailable"
     source = "plugin_settings"

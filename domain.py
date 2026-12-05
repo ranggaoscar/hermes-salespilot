@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 TEMPLATE_VERSION = "phase2-v1"
 QUALIFIED_SCORE = 70
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _NOW: Callable[[], datetime] | None = None
 

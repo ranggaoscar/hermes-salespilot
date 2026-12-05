@@ -48,6 +48,60 @@ function textOf(node) {
   return ''
 }
 
+function findNode(node, predicate) {
+  if (!node || typeof node !== 'object') return undefined
+  if (Array.isArray(node)) return node.map(child => findNode(child, predicate)).find(Boolean)
+  if (predicate(node)) return node
+  return findNode(node.children, predicate)
+}
+
+test('draft preview never offers a send for a different customer or before opening the reviewed version', async () => {
+  const react = await import(stubUrl('react.mjs'))
+  const sdk = await import(stubUrl('plugin-sdk.mjs'))
+  const plugin = await loadFresh()
+  const ctx = makeCtx()
+  let resolvePreview
+  const calls = []
+  ctx.rest = (route, options) => {
+    calls.push([route, options])
+    return new Promise(resolve => { resolvePreview = resolve })
+  }
+  let command
+  sdk.host.composer = { insertText: async (_, text) => { command = text; return true } }
+  try {
+    plugin.default.register(ctx)
+    const { EmailReview } = plugin.__components
+    const props = { businessId: 'brand_a', leadId: 'lead_a', draft: { id: 'dft_a' }, canUseMailbox: true, notify: () => {} }
+    const render = (overrides = {}) => {
+      react.__beginRender()
+      const tree = EmailReview({ ...props, ...overrides })
+      react.__endRender()
+      return tree
+    }
+    const button = (tree, label) => findNode(tree, n => n.type === 'button' && textOf(n.children).trim() === label)
+    react.__reset()
+    const closed = render()
+    assert.equal(button(closed, 'Send with approval'), undefined)
+    const open = button(closed, 'Preview email').props.onClick()
+    assert.match(calls[0][0], /^\/draft\/preview\?business_id=brand_a&lead_id=lead_a&draft_id=dft_a$/)
+    assert.equal(button(render(), 'Send with approval'), undefined)
+    resolvePreview({ ok: true, business_id: 'brand_a', lead_id: 'lead_a', draft_id: 'dft_a', revision: 'a'.repeat(64),
+      from: 'sales@example.test', to: 'buyer@example.test', subject: 'Trade inquiry', body: 'Exact body and signature',
+      mail_configured: true, attachment_version: 'test', attachments: [{ id: 'att_1', name: 'Brochure.pdf', size: 123 }] })
+    await open
+    const reviewed = render()
+    assert.match(textOf(reviewed), /Brochure\.pdf/)
+    assert.match(textOf(reviewed), /Exact body and signature/)
+    button(reviewed, 'Send with approval').props.onClick()
+    assert.equal(command, `/salespilot-send dft_a ${'a'.repeat(64)}`)
+    const stale = render({ leadId: 'lead_b', draft: { id: 'dft_b' } })
+    assert.equal(button(stale, 'Send with approval'), undefined)
+    assert.doesNotMatch(textOf(stale), /Brochure\.pdf|buyer@example\.test/)
+  } finally {
+    delete sdk.host.composer
+  }
+})
+
 // Models the host registry: register() replaces same area+id in place and hands back a disposer that
 // removes it, so a test can reproduce the host's dispose -> register reload cycle.
 function makeCtx() {

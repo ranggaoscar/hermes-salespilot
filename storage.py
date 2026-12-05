@@ -70,7 +70,8 @@ def schema_version(conn: sqlite3.Connection) -> int:
 
 
 def schema_ready(conn: sqlite3.Connection) -> bool:
-    if schema_version(conn) < domain.SCHEMA_VERSION:
+    # Schema 7 is additive: pipeline reads can still use a schema 6 database.
+    if schema_version(conn) < 6:
         return False
     try:
         present = {row[1] for row in conn.execute("PRAGMA table_info(leads)")}
@@ -86,10 +87,17 @@ def schema_ready(conn: sqlite3.Connection) -> bool:
 
 def migrate_schema(conn: sqlite3.Connection) -> bool:
     """Apply pending DDL once. A current database is not written."""
-    if schema_ready(conn):
+    def current() -> bool:
+        return (schema_version(conn) >= domain.SCHEMA_VERSION and schema_ready(conn)
+                and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='draft_attachments'").fetchone() is not None)
+
+    if current():
         return False
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if current():
+            conn.commit()
+            return False
         _migrate(conn)
         conn.commit()
     except Exception:
@@ -193,6 +201,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL,
             UNIQUE(business_id, idempotency_key)
         );
+        CREATE TABLE IF NOT EXISTS draft_attachments (
+            id TEXT PRIMARY KEY,
+            draft_id TEXT NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            content BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_draft_attachments_draft ON draft_attachments(draft_id);
         CREATE TABLE IF NOT EXISTS approvals (
             id TEXT PRIMARY KEY,
             business_id TEXT NOT NULL,
@@ -1039,6 +1057,26 @@ def list_drafts(conn: sqlite3.Connection, business_id: str) -> list[dict[str, An
     ).fetchall()]
 
 
+def list_draft_attachments(conn: sqlite3.Connection, draft_id: str, *, include_content: bool = False) -> list[dict[str, Any]]:
+    # Opening a legacy draft for review is read-only. Its first attachment write runs migration.
+    if schema_version(conn) < 7:
+        return []
+    columns = "id, name, mime_type, size, sha256" + (", content" if include_content else "")
+    rows = conn.execute(f"SELECT {columns} FROM draft_attachments WHERE draft_id=? ORDER BY rowid", (draft_id,))
+    return [dict(row) for row in rows]
+
+
+def add_draft_attachment(conn: sqlite3.Connection, draft_id: str, item: dict[str, Any]) -> None:
+    conn.execute(
+        "INSERT INTO draft_attachments(id, draft_id, name, mime_type, size, sha256, content) VALUES(?,?,?,?,?,?,?)",
+        (item["id"], draft_id, item["name"], item["mime_type"], item["size"], item["sha256"], item["content"]),
+    )
+
+
+def remove_draft_attachment(conn: sqlite3.Connection, draft_id: str, attachment_id: str) -> bool:
+    return conn.execute("DELETE FROM draft_attachments WHERE draft_id=? AND id=?", (draft_id, attachment_id)).rowcount == 1
+
+
 def get_approval_for_draft(conn: sqlite3.Connection, draft_id: str) -> dict[str, Any] | None:
     row = conn.execute(
         "SELECT * FROM approvals WHERE draft_id=? ORDER BY updated_at DESC LIMIT 1",
@@ -1307,6 +1345,14 @@ def get_delivery(conn: sqlite3.Connection, business_id: str, draft_id: str, revi
         WHERE business_id=? AND draft_id=? AND revision=? AND lower(recipient)=?
         """,
         (business_id, draft_id, revision, recipient.strip().lower()),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def prior_draft_delivery(conn: sqlite3.Connection, business_id: str, draft_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM deliveries WHERE business_id=? AND draft_id=? AND state!='failed' ORDER BY created_at DESC LIMIT 1",
+        (business_id, draft_id),
     ).fetchone()
     return dict(row) if row else None
 

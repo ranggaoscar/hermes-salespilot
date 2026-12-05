@@ -12,8 +12,9 @@ import re
 from typing import Any
 
 try:
-    from . import inbox, pipeline, storage, tools
+    from . import draft_review, inbox, pipeline, storage, tools
 except ImportError:
+    import draft_review
     import inbox
     import pipeline
     import storage
@@ -126,9 +127,78 @@ def draft(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "code": "lead_not_found", "error": "That customer is not in this brand.", "sent": False}
     result = json.loads(tools.draft_outreach({"lead_id": lead_id, "channel": "email"}))
     if result.get("ok") and result.get("draft"):
-        result["send_command"] = f"/salespilot-send {result['draft']['id']}"
+        result["next_action"] = "Open Preview email in the customer panel."
     result["sent"] = False
     return result
+
+
+def _draft_error(code: str, error: str) -> dict[str, Any]:
+    return {"ok": False, "code": code, "error": error, "sent": False}
+
+
+def _scoped_email_draft(conn, scope: dict) -> dict | None:
+    # No active-brand fallback: the action must name all three ids from the open customer panel.
+    if not all(isinstance(scope.get(k), str) and scope[k] for k in ("business_id", "lead_id", "draft_id")):
+        return None
+    draft = storage.get_draft(conn, scope["draft_id"])
+    if not draft or draft["channel"] != "email" or any(draft[k] != scope[k] for k in ("business_id", "lead_id")):
+        return None
+    lead = storage.get_lead(conn, scope["lead_id"])
+    return draft if lead and lead["business_id"] == scope["business_id"] and not lead.get("deleted_at") else None
+
+
+def preview_draft(scope: dict) -> dict[str, Any]:
+    with storage.read_only() as conn:
+        draft = _scoped_email_draft(conn, scope)
+        if not draft:
+            return _draft_error("draft_not_found", "That email draft is not in this customer and brand.")
+        try:
+            account = draft_review.effective_account(conn, draft["business_id"], dashboard=True)
+        except Exception:
+            return _draft_error("sender_settings_unavailable", "Sender settings could not be read. Try opening the preview again.")
+        try:
+            _, preview = draft_review.prepare_message(conn, draft, account)
+        except ValueError as exc:
+            return _draft_error("bad_message", str(exc))
+        frozen = storage.prior_draft_delivery(conn, draft["business_id"], draft["id"]) is not None
+    return {**preview, "ok": True, "mail_configured": account is not None, "frozen": frozen, "sent": False}
+
+
+def change_attachment(body: dict) -> dict[str, Any]:
+    refused = _refuse(body)
+    if refused:
+        return refused
+    action = body.get("action")
+    fields = {"action", "business_id", "lead_id", "draft_id", "attachment_version"}
+    if action == "add" and set(body) <= fields | {"name", "content_b64"}:
+        try:
+            item = draft_review.attachment_from_upload(body.get("name"), body.get("content_b64"))
+        except ValueError as exc:
+            return _draft_error("bad_attachment", str(exc))
+    elif action == "remove" and set(body) <= fields | {"attachment_id"} and isinstance(body.get("attachment_id"), str):
+        item = None
+    else:
+        return _draft_error("bad_attachment_action", "Use add or remove with a file selected for this draft.")
+    with storage.unit_of_work() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        draft = _scoped_email_draft(conn, body)
+        if not draft:
+            return _draft_error("draft_not_found", "That email draft is not in this customer and brand.")
+        draft_id = draft["id"]
+        if storage.prior_draft_delivery(conn, draft["business_id"], draft_id):
+            return _draft_error("draft_frozen", "This draft already has a delivery attempt that cannot be changed.")
+        items = storage.list_draft_attachments(conn, draft_id)
+        if body.get("attachment_version") != draft_review.attachment_version(items):
+            return _draft_error("stale_attachments", "Attachments changed. Review the current draft and try again.")
+        if item:
+            if len(items) >= draft_review.MAX_FILES or sum(a["size"] for a in items) + item["size"] > draft_review.MAX_TOTAL_BYTES:
+                return _draft_error("attachment_limit", "Keep one draft to 5 files and 12 MiB total.")
+            if any(a["sha256"] == item["sha256"] and a["name"] == item["name"] for a in items):
+                return _draft_error("duplicate_attachment", "This file is already attached.")
+            storage.add_draft_attachment(conn, draft_id, item)
+        elif not storage.remove_draft_attachment(conn, draft_id, body["attachment_id"]):
+            return _draft_error("attachment_not_found", "That file is not attached to this draft.")
+    return {"ok": True, "sent": False}
 
 
 def inbox_action(body: dict[str, Any]) -> dict[str, Any]:

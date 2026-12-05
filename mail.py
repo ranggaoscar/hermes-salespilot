@@ -89,23 +89,27 @@ def compose(account: dict[str, Any], draft: dict[str, Any]) -> EmailMessage:
     subject = header_value(str(draft.get("subject") or ""), "subject")
     if not subject:
         raise ValueError("subject is empty")
-    body = str(draft.get("body") or "").replace("\x00", "").strip()
-    signature = str(account.get("signature_text") or "").strip()
+    body = body_text(draft.get("body") or "")
+    signature = body_text(account.get("signature_text") or "")
     if signature and signature not in body:
         body = f"{body}\n\n{signature}"
     message = EmailMessage()
-    sender = formataddr((account.get("from_name") or "", account["from_address"]))
-    message["From"] = header_value(sender, "from")
+    if account.get("from_address"):
+        sender = formataddr((account.get("from_name") or "", account["from_address"]))
+        message["From"] = header_value(sender, "from")
     message["To"] = recipient
     message["Subject"] = subject
     message_id = make_msgid(domain="salespilot.local")
     message["Message-ID"] = header_value(message_id, "message-id")
     message.set_content(body)
-    if account.get("signature_html"):
+    if signature:
         message.add_alternative(
-            f"<html><body><p>{html.escape(str(draft.get('body') or '')).replace(chr(10), '<br>')}</p>{account['signature_html']}</body></html>",
+            f"<html><body>{html_signature(body)}</body></html>",
             subtype="html",
         )
+    for attachment in draft.get("attachments", ()):
+        maintype, subtype = attachment["mime_type"].split("/", 1)
+        message.add_attachment(attachment["content"], maintype=maintype, subtype=subtype, filename=attachment["name"])
     return message
 
 

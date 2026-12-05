@@ -35,7 +35,7 @@ Load this skill before the first sales tool call in a session.
 5. Draft only after `decision=qualified`. `check_smtp=true` reports whether secret names are set, never the values.
 6. Plan follow-ups; reminders never send automatically.
 7. Report from the tool result.
-8. Do not treat `human_confirmed` as permission to send. `/salespilot-send <draft_id>` is the only send path. It asks with Hermes `ask_choice` inside the slash command. A tool call cannot authorize SMTP. Cancel, a missing prompt, cron, and gateway tool turns fail closed.
+8. Do not treat `human_confirmed` as permission to send. In Desktop, the operator opens **Preview email** in the customer panel, optionally selects PDF/JPG/PNG attachments, then uses **Send with approval** to insert `/salespilot-send <draft_id> <revision>`. The command rechecks the reviewed revision before and after `ask_choice`. A tool call cannot authorize SMTP. Cancel, a missing prompt, and stale revisions fail closed.
 
 Done when report counts reconcile to persisted data. Approval-ledger transitions do not send.
 Only an explicit host-confirmed slash command can hand an email to SMTP.

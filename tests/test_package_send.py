@@ -28,7 +28,7 @@ def _check_package_send(tmp_path):
         package = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = package
         spec.loader.exec_module(package)
-        from isolated_salespilot import commands, mail, plugin_settings, storage, tools
+        from isolated_salespilot import commands, draft_review, mail, plugin_settings, storage, tools
 
         storage.set_data_dir(Path(sys.argv[2]))
         commands._secrets = lambda: ('', '', '')
@@ -48,12 +48,16 @@ def _check_package_send(tmp_path):
             def ask_choice(self, question, choices):
                 return 'send'
         commands.bind(Host())
-        first = json.loads(commands.slash_send(draft['id']))
+        with storage.read_only() as conn:
+            account = draft_review.effective_account(conn, draft['business_id'])
+            _, preview = draft_review.prepare_message(conn, draft, account)
+        send_args = f"{draft['id']} {preview['revision']}"
+        first = json.loads(commands.slash_send(send_args))
         assert first['ok'] and first['smtp_accepted'], first
         assert not first['inbox_delivery_proven']
         message_id = first['delivery']['message_id']
         assert message_id and calls == [message_id]
-        retry = json.loads(commands.slash_send(draft['id']))
+        retry = json.loads(commands.slash_send(send_args))
         assert retry['ok'] and retry['reused'], retry
         assert calls == [message_id]
         with storage.unit_of_work() as conn:

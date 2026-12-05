@@ -6,9 +6,12 @@ import json
 from typing import Any
 
 try:
-    from . import domain, mail, pipeline, plugin_settings, storage
+    from . import accounts, domain, draft_review, inbox, mail, pipeline, plugin_settings, storage
 except ImportError:
+    import accounts
     import domain
+    import draft_review
+    import inbox
     import mail
     import pipeline
     import plugin_settings
@@ -90,10 +93,42 @@ def configure_mail(args: dict, **kwargs) -> str:
             return _dump(result)
 
 
+class _SendBlocked(Exception):
+    def __init__(self, code: str, error: str):
+        super().__init__(error)
+        self.code = code
+
+
+def _check_send(conn, draft: dict, recipient: str) -> None:
+    business_id = draft["business_id"]
+    lead = storage.get_lead(conn, draft["lead_id"])
+    if lead is None or lead["business_id"] != business_id:
+        raise _SendBlocked("not_ready", "The draft needs a lead in its own brand.")
+    if recipient.lower() != str(lead.get("email") or "").lower() or not lead.get("email_valid"):
+        raise _SendBlocked("unverified_recipient", "Recipient must be the lead's format-valid email. Nothing was sent.")
+    block = pipeline.send_block_reason(lead)
+    if block:
+        raise _SendBlocked(block, "This prospect must not receive email now. Nothing was sent.")
+    if storage.is_suppressed(conn, business_id, recipient):
+        raise _SendBlocked("suppressed", "That address is on the suppression list.")
+    if storage.bounced_recipient(conn, business_id, recipient):
+        raise _SendBlocked("recipient_bounced", "A previous message to this address bounced. Nothing was sent.")
+    if storage.recent_delivery_count(conn, business_id) >= mail.DAILY_CAP:
+        raise _SendBlocked("rate_limited", "Daily send cap reached. Nothing was sent.")
+    if storage.recent_recipient(conn, business_id, recipient, mail.REPEAT_DAYS):
+        raise _SendBlocked("repeated_contact", "That recipient was already contacted. Nothing was sent.")
+
+
+def _reused(existing: dict) -> str:
+    return _dump({"ok": True, "reused": True, "delivery": {**existing, "retried": False, "sent": False,
+                                                             "inbox_delivery_proven": False}})
+
+
 def slash_send(raw_args: str) -> str:
-    draft_id = str(raw_args or "").strip().split()[0] if str(raw_args or "").strip() else ""
-    if not draft_id:
-        return "Usage: /salespilot-send <draft_id>"
+    args = str(raw_args or "").strip().split()
+    if not 1 <= len(args) <= 2:
+        return "Usage: /salespilot-send <draft_id> <revision> (open Preview email in SalesPilot)"
+    draft_id, expected_revision = args[0], args[1] if len(args) == 2 else ""
     ctx = _CTX
     ask = getattr(ctx, "ask_choice", None) if ctx is not None else None
     if ask is None:
@@ -104,62 +139,62 @@ def slash_send(raw_args: str) -> str:
             return _fail("draft_not_found", "draft_id was not found.")
         if draft.get("channel") != "email":
             return _fail("not_email", "This command sends email drafts only.")
-        lead = storage.get_lead(conn, draft["lead_id"])
-        account, account_source = plugin_settings.effective_account(storage.get_mail_settings(conn, draft["business_id"]))
-        if lead is None or account is None:
-            return _fail("not_ready", "The draft needs a lead and saved mail settings.")
         recipient = str(draft.get("recipient") or "")
-        if recipient.lower() != str(lead.get("email") or "").lower() or not lead.get("email_valid"):
-            return _fail("unverified_recipient", "Recipient must be the lead's format-valid email. Nothing was sent.")
-        plain = str(draft.get("body") or "").strip()
-        signature = str(account.get("signature_text") or "").strip()
-        if signature and signature not in plain:
-            plain = f"{plain}\n\n{signature}"
-        revision = domain.draft_revision({**draft, "body": plain})
-        existing = storage.get_delivery(conn, draft["business_id"], draft_id, revision, recipient)
-        if existing and existing["state"] != "failed":
-            existing["retried"] = False
-            existing["sent"] = False
-            existing["inbox_delivery_proven"] = False
-            return _dump({"ok": True, "reused": True, "delivery": existing})
-        # Consent and lifecycle are read at send time, not when the draft was written: a refusal,
-        # bounce, archive or do-not-contact that arrived after drafting still stops this send. The
-        # lifecycle check runs first so the refusal is reported as a refusal, not as a generic
-        # suppression entry (which can also come from a plain operator opt-out).
-        block = pipeline.send_block_reason(lead)
-        if block:
-            return _fail(block, "This prospect must not receive email now. Nothing was sent.")
-        if storage.is_suppressed(conn, draft["business_id"], recipient):
-            return _fail("suppressed", "That address is on the suppression list.")
-        if storage.bounced_recipient(conn, draft["business_id"], recipient):
-            return _fail("recipient_bounced", "A previous message to this address bounced. Nothing was sent.")
-        if storage.recent_delivery_count(conn, draft["business_id"]) >= mail.DAILY_CAP:
-            return _fail("rate_limited", "Daily send cap reached. Nothing was sent.")
-        if storage.recent_recipient(conn, draft["business_id"], recipient, mail.REPEAT_DAYS):
-            return _fail("repeated_contact", "That recipient was already contacted. Nothing was sent.")
+        existing = storage.prior_draft_delivery(conn, draft["business_id"], draft_id)
+        if existing:
+            return _reused(existing)
+        account = draft_review.effective_account(conn, draft["business_id"])
+        if account is None:
+            return _fail("not_ready", "The draft needs configured mail settings.")
         try:
-            message = mail.compose(account, draft)
+            _check_send(conn, draft, recipient)
+            if not expected_revision:
+                return _fail("preview_required", "Open Preview email in SalesPilot, then choose Send with approval.")
+            _, preview = draft_review.prepare_message(conn, draft, account)
+        except _SendBlocked as exc:
+            return _fail(exc.code, str(exc))
         except ValueError as exc:
             return _fail("bad_message", str(exc))
+        revision = preview["revision"]
+        if expected_revision != revision:
+            return _fail("stale_preview", "The email changed. Review the current preview before sending.")
+        filenames = ", ".join(a["name"] for a in preview["attachments"]) or "none"
         question = (
-            f"Send one email to {recipient}? Subject: {message['Subject']}. "
-            f"Revision {revision}. This is not a bulk send."
+            f"Send one email from {preview['from']} to {recipient}? Subject: {preview['subject']}. "
+            f"Attachments: {filenames}. Reviewed revision: {revision[:12]}."
         )
-        prepared = {
-            "business_id": draft["business_id"],
-            "draft_id": draft_id,
-            "lead_id": draft["lead_id"],
-            "revision": revision,
-            "recipient": recipient,
-            "message_id": str(message["Message-ID"]),
-            "subject": str(message["Subject"]),
-        }
     choice = ask(question, ["send", "cancel"])
     if choice != "send":
         with storage.unit_of_work() as conn:
-            storage.add_event(conn, "send_denied", prepared["business_id"], draft_id, {"choice": choice or ""})
+            storage.add_event(conn, "send_denied", draft["business_id"], draft_id, {"choice": choice or ""})
         return _fail("host_declined" if choice else "host_approval_unavailable", "Host did not choose send. Nothing was sent.")
     with storage.unit_of_work() as conn:
+        # Freeze the reviewed snapshot and reserve delivery in one transaction. The UI may have
+        # changed the draft, or a reply may have stopped outreach, while the prompt was open.
+        conn.execute("BEGIN IMMEDIATE")
+        current = storage.get_draft(conn, draft_id)
+        if not current or current["channel"] != "email" or current["business_id"] != draft["business_id"]:
+            return _fail("stale_preview", "The draft changed. Nothing was sent.")
+        existing = storage.prior_draft_delivery(conn, current["business_id"], draft_id)
+        if existing:
+            return _reused(existing)
+        account = draft_review.effective_account(conn, current["business_id"])
+        if account is None:
+            return _fail("stale_preview", "Sender settings changed. Nothing was sent.")
+        try:
+            _check_send(conn, current, str(current.get("recipient") or ""))
+            message, checked = draft_review.prepare_message(conn, current, account)
+        except _SendBlocked as exc:
+            return _fail(exc.code, str(exc))
+        except ValueError as exc:
+            return _fail("bad_message", str(exc))
+        if checked["revision"] != revision:
+            return _fail("stale_preview", "The email changed during confirmation. Review it again. Nothing was sent.")
+        prepared = {
+            "business_id": current["business_id"], "lead_id": current["lead_id"], "draft_id": draft_id,
+            "revision": revision, "recipient": recipient, "message_id": str(message["Message-ID"]),
+            "subject": checked["subject"],
+        }
         delivery_id = storage.begin_delivery(conn, prepared)
     username, password, reason = _secrets()
     if reason:
@@ -183,7 +218,7 @@ def slash_send(raw_args: str) -> str:
         state = "failed"
     _finish(delivery_id, state, int(result.get("smtp_code") or 0))
     if state == "accepted":
-        _record_sent_message(prepared, draft, account, result, revision)
+        _record_sent_message(prepared, current, account, result, checked)
     return _dump({
         "ok": state == "accepted",
         "sent": False,
@@ -207,20 +242,15 @@ def _finish(delivery_id: str, state: str, smtp_code: int) -> None:
         storage.finish_delivery(conn, delivery_id, state, smtp_code)
 
 
-def _record_sent_message(prepared: dict, draft: dict, account: dict, result: dict, revision: str) -> None:
-    """Persist the outbound evidence: who sent it, the Message-ID, and the exact content hash."""
-    try:
-        from . import accounts as accounts_module, inbox as inbox_module
-    except ImportError:
-        import accounts as accounts_module
-        import inbox as inbox_module
+def _record_sent_message(prepared: dict, draft: dict, account: dict, result: dict, checked: dict) -> None:
+    """Persist outbound evidence and the metadata of the reviewed attachment snapshots."""
 
     with storage.unit_of_work() as conn:
-        account_row = accounts_module.ensure_account(
+        account_row = accounts.ensure_account(
             conn, prepared["business_id"], account.get("from_address", ""),
             display_name=account.get("from_name", ""),
         )
-        stored = inbox_module.record_message(
+        stored = inbox.record_message(
             conn,
             prepared["business_id"],
             {
@@ -232,8 +262,8 @@ def _record_sent_message(prepared: dict, draft: dict, account: dict, result: dic
                 "recipient": str(prepared.get("recipient") or "").lower(),
                 "sent_at": domain.iso(),
                 "received_at": "",
-                "body": str(draft.get("body") or "")[:1000],
-                "body_sha256": revision,
+                "body": checked["body"][:1000],
+                "body_sha256": prepared["revision"],
             },
             direction="outbound",
             lead_id=str(draft.get("lead_id") or ""),
@@ -252,6 +282,8 @@ def _record_sent_message(prepared: dict, draft: dict, account: dict, result: dic
         storage.add_event(conn, "message_sent", prepared["business_id"], draft.get("lead_id") or "", {
             "message_id": result.get("message_id"),
             "account_id": (account_row or {}).get("id", ""),
+            "revision": prepared["revision"],
+            "attachments": checked["attachments"],
             "evidence_level": "smtp_accepted",
             "stored": stored is not None,
         })

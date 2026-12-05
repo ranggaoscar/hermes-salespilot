@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 import commands
+import desk_actions
 import mail
 import plugin_settings
 import storage
@@ -74,6 +75,9 @@ class SlashSendTests(unittest.TestCase):
             "signature_text": "Nia Demo, Cedarline",
             })
         self.calls = []
+        draft_id = self.draft["draft"]["id"]
+        preview = desk_actions.preview_draft({"business_id": self.business_id, "lead_id": self.lead_id, "draft_id": draft_id})
+        self.send_args = f"{draft_id} {preview['revision']}"
 
         def transport(account, username, password, message):
             self.calls.append({"username": username, "has_message": message is not None})
@@ -100,7 +104,7 @@ class SlashSendTests(unittest.TestCase):
         })
         self.assertFalse(approval["sent"])
         self.assertEqual(approval["code"], "host_approval_unavailable")
-        unbound = json.loads(commands.slash_send(self.draft["draft"]["id"]))
+        unbound = json.loads(commands.slash_send(self.send_args))
         self.assertEqual(unbound["code"], "host_approval_unavailable")
         self.assertEqual(self.calls, [])
 
@@ -110,12 +114,12 @@ class SlashSendTests(unittest.TestCase):
                 return "send"
 
         commands.bind(Host())
-        first = json.loads(commands.slash_send(self.draft["draft"]["id"]))
+        first = json.loads(commands.slash_send(self.send_args))
         self.assertTrue(first["smtp_accepted"])
         self.assertFalse(first["inbox_delivery_proven"])
         self.assertFalse(first["sent"])
         self.assertEqual(len(self.calls), 1)
-        second = json.loads(commands.slash_send(self.draft["draft"]["id"]))
+        second = json.loads(commands.slash_send(self.send_args))
         self.assertTrue(second["reused"])
         self.assertEqual(len(self.calls), 1)
 
@@ -125,7 +129,7 @@ class SlashSendTests(unittest.TestCase):
                 return "cancel"
 
         commands.bind(Host())
-        denied = json.loads(commands.slash_send(self.draft["draft"]["id"]))
+        denied = json.loads(commands.slash_send(self.send_args))
         self.assertEqual(denied["code"], "host_declined")
         self.assertEqual(self.calls, [])
         lead = None
@@ -142,7 +146,7 @@ class SlashSendTests(unittest.TestCase):
                 return "send"
 
         commands.bind(Send())
-        blocked = json.loads(commands.slash_send(self.draft["draft"]["id"]))
+        blocked = json.loads(commands.slash_send(self.send_args))
         self.assertEqual(blocked["code"], "suppressed")
         self.assertEqual(self.calls, [])
 

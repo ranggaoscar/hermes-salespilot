@@ -35,8 +35,8 @@ def register(ctx) -> None:
     ctx.register_command(
         "salespilot-send",
         commands.slash_send,
-        description="Send one approved email draft. Asks the operator before SMTP. Does not bulk send.",
-        args_hint="<draft_id>",
+        description="Send one reviewed email draft. Open Preview email in SalesPilot first; Hermes asks before SMTP.",
+        args_hint="<draft_id> <revision>",
     )
     skill = Path(__file__).resolve().parent / "skills" / "salespilot" / "SKILL.md"
     ctx.register_skill("salespilot", skill)

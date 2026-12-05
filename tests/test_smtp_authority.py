@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import commands
+import desk_actions
 import mail
 import plugin_settings
 import schemas
@@ -98,7 +99,8 @@ class SMTPAuthorityTests(unittest.TestCase):
                 def ask_choice(self, question, choices):
                     return "send"
             commands.bind(Approver())
-            self.assertTrue(json.loads(commands.slash_send(draft["id"]))["smtp_accepted"])
+            preview = desk_actions.preview_draft({"business_id": self.business_id, "lead_id": self.lead_id, "draft_id": draft["id"]})
+            self.assertTrue(json.loads(commands.slash_send(f"{draft['id']} {preview['revision']}"))["smtp_accepted"])
         self.assertEqual(len(seen), 2)
         for account in seen:
             for key in ("host", "port", "security", "from_address", "from_name"):

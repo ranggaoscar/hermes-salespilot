@@ -162,7 +162,7 @@ def outreach(business_id: str = "") -> dict[str, Any]:
                 "status": item.get("status") or "",
                 "signature": settings.get("signature_text") or "",
                 "from": settings.get("from_address") or "",
-                "send_command": f"/salespilot-send {item['id']}",
+
                 "sent": False,
             })
         history = []

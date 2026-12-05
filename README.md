@@ -61,11 +61,18 @@ All screenshots use [fictional data](docs/screenshots/README.md).
 The Getting started card on the Customers page tracks these steps and disappears when you are done.
 Optional: add your incoming mail server under **Reply tracking** so replies are matched automatically.
 
+**Review an email:** In Customers, open an eligible lead and prepare the first email. Choose
+**Preview email** to see From, To, Subject, body and signature. Attach or remove PDF, JPEG or PNG
+files there (up to 5 files, 8 MiB each, 12 MiB total before email encoding). Only selected file
+bytes are copied into the local draft; the original is never reopened at send time. Preview works
+without SMTP. **Send with approval** inserts the reviewed command into Hermes chat; press Enter
+and then confirm the send in Hermes. If the message changes, reopen the preview and review again.
+
 ## Safety by design
 
 | Rule | How it is enforced |
 | --- | --- |
-| A person approves every email | Email leaves only through `/salespilot-send <draft>` inside Hermes chat, after Hermes asks and you choose *send*. No tool call and no button can send. The desktop API has no send route. |
+| A person reviews and approves every email | Email leaves only through `/salespilot-send <draft_id> <revision>` inside Hermes chat, after Hermes asks and you choose *send*. The revision binds the sender, recipient, subject, body, signature and attachment snapshots. The desktop API has no send route. |
 | Brands never mix | Each brand has its own customers, profile and ideal customer. Actions from the page are checked against the active brand. |
 | "Stop" means stop | A reply asking to stop puts the address on the brand's do-not-contact list; drafts and sends to it are refused. |
 | No bulk blasts | At most 5 emails a day per brand, and the same address is not emailed twice within 7 days. |

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -182,6 +185,40 @@ async def draft(request: Request) -> dict:
     """Builds an email draft only. The send path is still /salespilot-send with a host prompt."""
     import desk_actions
     return desk_actions.draft(await _json_body(request))
+
+
+def _require_review_access(request: Request) -> None:
+    # Use only the principal put in request state by Hermes, never a caller-supplied header.
+    hosted = getattr(request.state, "hosted_http_authenticated", None)
+    if hosted is True:
+        return
+    if hosted is None and (getattr(request.state, "native_http_principal", None)
+                           or getattr(request.state, "session", None) is not None):
+        return
+    raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+@router.get("/draft/preview", dependencies=[Depends(_require_review_access)])
+def draft_preview(business_id: str, lead_id: str, draft_id: str) -> dict:
+    import desk_actions
+    return desk_actions.preview_draft({"business_id": business_id, "lead_id": lead_id, "draft_id": draft_id})
+
+
+@router.post("/draft/attachments", dependencies=[Depends(_require_review_access)])
+async def draft_attachment(request: Request) -> dict:
+    import desk_actions
+    from draft_review import MAX_REQUEST_BYTES
+
+    raw = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > MAX_REQUEST_BYTES:
+                return {"ok": False, "code": "attachment_too_large", "error": "Choose a file up to 8 MiB.", "sent": False}
+            raw.extend(chunk)
+        body = json.loads(raw)
+    except (ValueError, ClientDisconnect):
+        return {"ok": False, "code": "bad_body", "error": "The uploaded file could not be read.", "sent": False}
+    return await run_in_threadpool(desk_actions.change_attachment, body)
 
 
 @router.post("/inbox")
